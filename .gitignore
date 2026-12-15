@@ -3,7 +3,8 @@
 .claude-plugin/types/
 
 # Local Claude Code session state and tooling artifacts
-.claude/
+.claude/*
+!.claude/settings.json
 
 # Dependencies and tool caches (npx tsc, editors)
 node_modules/
