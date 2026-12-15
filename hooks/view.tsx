@@ -34,15 +34,18 @@ type EngineKit = ReturnType<EngineInterface['ui']['resolve']>
 type ButtonProps = Parameters<EngineKit['Button']>[0]
 
 /**
- * The surface's elements, with a Button that must be `plain`: any other is
- * drawn as `[ … ]`, four cells a full-width row has no room for, and wraps.
+ * What bg-watch asks of a Button. `plain`: any other is drawn as `[ … ]`, four
+ * cells a full-width row has no room for, and wraps. `onPress` returns its
+ * work: what runs after the press settled is not the person's to the engine,
+ * which leaves a pane opened so undrawn below 144 columns.
  */
-type Kit = Omit<EngineKit, 'Button'> & { Button: (props: ButtonProps & { plain: true }) => ReturnType<EngineKit['Button']> }
+type PaneButtonProps = Omit<ButtonProps, 'plain' | 'onPress'> & {
+  plain: true
+  onPress: (press: UiPressArgument) => Promise<unknown>
+}
+type Kit = Omit<EngineKit, 'Button'> & { Button: (props: PaneButtonProps) => ReturnType<EngineKit['Button']> }
 
-/**
- * What a press runs. Each is returned to `onPress`, so the press lasts until it
- * is done: the engine counts an open as the person's only while it does.
- */
+/** What a press runs, returned to `onPress` (PaneButtonProps). */
 export type Actions = {
   togglePane: () => Promise<void>
   toggle: (id: string) => Promise<void>
