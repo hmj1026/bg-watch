@@ -37,12 +37,25 @@ function world(on: On, agents: AgentInfo[] = []) {
   const views: string[] = []
   /** What a background Bash call answers: its id, and whether the model text names its file. */
   const bash = { id: 'b1', withPath: true }
+  /** The surface's panes: whether it seats one, and what an open waits for. */
+  const pane = { isPlaced: true, isOpen: false, gate: Promise.resolve() }
 
   on('command.register', () => ({ value: { command: 'bg-watch' } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
-  on('ui.close', () => ({ value: undefined }))
+  on('ui.open', async () => {
+    await pane.gate
+    pane.isOpen = true
+    return { value: pane.isPlaced ? { isPlaced: true } : { isPlaced: false, reason: 'unasked below 144 columns' } }
+  })
+  on('ui.close', () => {
+    pane.isOpen = false
+    return { value: undefined }
+  })
   on('ui.log', () => ({ value: undefined }))
-  on('ui.panes', () => ({ value: [] }))
+  on('ui.panes', () => ({
+    value: pane.isOpen
+      ? [{ id: 'bg-watch', title: 'Background & agents', isShown: pane.isPlaced, isFocused: false, isPlaced: pane.isPlaced }]
+      : [],
+  }))
   on('ui.toast', () => ({ value: undefined }))
   on('ui.copy', (_, e) => {
     copies.push(e.text)
@@ -92,7 +105,7 @@ function world(on: On, agents: AgentInfo[] = []) {
     value: file.held ? { exitCode: 0, stdout: '4242\n', ...PROCESS } : { exitCode: 1, stdout: '', ...PROCESS },
   }))
   on('agent.list', () => ({ value: agents }))
-  return { clock, file, status, stops, notes, copies, views, bash }
+  return { clock, file, status, stops, notes, copies, views, bash, pane }
 }
 
 const notify = (status: string, summary = '', id = 'b1') => ({
@@ -366,7 +379,7 @@ test('with nothing running the band is a summary, never the last job', async ($,
   await $.prompt.submit(notify('failed', 'failed with exit code 1'))
 
   const text = await bandText($)
-  expect(text).toContain('bg idle')
+  expect(text).toContain(' idle · jobs ')
   expect(text).toContain('✗1')
   expect(text).not.toContain('Run tests')
 })
@@ -386,6 +399,56 @@ test('a press on the band opens the pane and the next closes it', async ($, on) 
   await ui.press({ key: 'band' })
   expect((await ui.find({ type: 'Text', text: /open/ }))?.text).toContain('[open]')
   await ui.unmount()
+})
+
+// The engine counts an open as the person's only while their press runs; one
+// made after it settled waits undrawn below 144 columns.
+test('a press on the band lasts until the pane is open', async ($, on) => {
+  const { clock, pane } = world(on)
+  await start($)
+  let release = () => {}
+  pane.gate = new Promise<void>(resolve => (release = resolve))
+  const ui = await $.ui.mount(BAND)
+
+  let isSettled = false
+  const press = ui.press({ key: 'band' }).then(() => (isSettled = true))
+  await clock.settle()
+  expect(isSettled).toBe(false)
+
+  release()
+  await press
+  expect(pane.isOpen).toBe(true)
+  await ui.unmount()
+})
+
+test('a pane the surface does not place keeps the band at [open], and the next press opens again', async ($, on) => {
+  const { pane } = world(on)
+  pane.isPlaced = false
+  await start($)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'band' })
+  expect((await ui.find({ type: 'Text', text: /open/ }))?.text).toContain('[open]')
+
+  pane.isPlaced = true
+  pane.isOpen = false
+  await ui.press({ key: 'band' })
+  expect(pane.isOpen).toBe(true)
+  expect((await ui.find({ type: 'Text', text: /close/ }))?.text).toContain('[close]')
+  await ui.unmount()
+})
+
+// A Button that is not `plain` is drawn as `[ … ]`, four cells a full-width
+// row has no room for: it wraps.
+test('every button of the band and the pane is plain', async ($, on) => {
+  world(on)
+  await start($)
+  for (const target of [BAND, PANE]) {
+    const ui = await $.ui.mount(target)
+    const buttons = await ui.findAll({ type: 'Button' })
+    expect(buttons.length).toBeGreaterThan(0)
+    expect(buttons.every(one => one.props.plain === true)).toBe(true)
+    await ui.unmount()
+  }
 })
 
 test('a pressed row unfolds its details and copies its path', async ($, on) => {
@@ -412,7 +475,7 @@ test('a Bash job whose output file never turns up stops counting as running', as
   await clock.advance(63_000)
 
   expect(await rowText($, /Build/)).toMatch(/^▸ \? Build.*no output file/)
-  expect(await bandText($)).toContain('bg idle · jobs ?1') // not counted as running
+  expect(await bandText($)).toContain('idle · jobs ?1') // not counted as running
   await $.prompt.submit(notify('completed', '', 'b2'))
   expect(await rowText($, /Build/, true)).toMatch(/^▸ ✓ Build/)
 })

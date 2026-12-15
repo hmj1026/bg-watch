@@ -37,7 +37,7 @@ Docked beside the transcript, or inline above the prompt. Every row is one line,
 width. Drag the pane's edge to resize it and the rows lay out again.
 
 ```
-▾ Jobs  ▶2 ✓4 ✗1 ?1                     [clear]  [x]
+ ▾ JOBS  ▶2 ✓4 ✗1 ?1 ──────────────── [clear] [x]
 ▸ ▶ Full e2e suite          41/262  ×1  9m02s
 ▾ ▶ Rerun mutation check     no output yet  9m44s
     cmd   npm run mutation -- --site tw,hk,sg
@@ -47,7 +47,7 @@ width. Drag the pane's edge to resize it and the rows lay out again.
 ▸ ? Implement #1495 tests   no output file  45m00s
   ▸ done 6  ✓4 ✗1 ■1
 
-▾ Agents  ▶2                main opus-5-5@med
+ ▾ AGENTS  ▶2 ──────────── main opus-5-5@med
 ▸ ▶ dhpk:security-reviewer  Security review…  opus-5-5@high  53 st  21m16s
 ▸ ▶ general-purpose  Diagnose workflow…  sonnet-5-5@med  159 st  45m02s
   ▸ done 10
@@ -66,7 +66,7 @@ session  jobs ✓5 ✗1 ■1 · agents 10 · last 3m12s ago
 | --- | --- | --- |
 | Band | the line | Open or close the pane |
 | Pane | a job or agent row | Unfold or fold its details |
-| Pane | `Jobs`, `Agents`, `done N` | Fold or unfold that group (finished groups start folded) |
+| Pane | `JOBS`, `AGENTS`, `done N` | Fold or unfold that group (finished groups start folded) |
 | Job details | `[stop]` | Stop the job through TaskStop |
 | Job details | `[copy path]` | Copy the output file's path |
 | Agent details | `[view transcript]` | Show that agent's transcript in the main view |

@@ -67,35 +67,44 @@ const KIND_TAG: Record<string, string> = { bash: '', monitor: 'mon ', workflow: 
 /** The job's name: its description, or its command without a poll loop's shell. */
 export const nameOf = (job: Job) => `${KIND_TAG[job.kind] ?? ''}${job.description || stripPoll(job.command)}`
 
+/** A figure beside a name, and what it says: plain ones (times, names) are drawn dim. */
+export type Figure = { text: string; tone?: Tone }
+
 /** The figures right of a job's name, most important last (the elapsed time). */
-export const jobFigures = (job: Job, now: number, staleMs: number) => {
+export const jobFigures = (job: Job, now: number, staleMs: number): Figure[] => {
   const end = job.endedAt ?? now
   const quietFor = now - job.updatedAt
   const hasOutput = job.bytes > 0
-  return [
-    job.progress ?? '',
-    job.failures > 0 ? `×${job.failures}` : '',
-    job.status === 'failed' && job.exitCode !== undefined ? `exit ${job.exitCode}` : '',
-    toneOf(job.status) === 'stopped' ? job.status : '',
-    job.status === 'unknown' ? 'no output file' : '',
-    job.status === 'running' && !hasOutput ? 'no output yet' : '',
-    job.status === 'running' && hasOutput && quietFor > staleMs ? `quiet ${elapsed(quietFor)}` : '',
-    elapsed(end - job.startedAt),
-  ].filter(part => part !== '')
+  const figures: Figure[] = [
+    { text: job.progress ?? '', tone: toneOf(job.status) },
+    { text: job.failures > 0 ? `×${job.failures}` : '', tone: 'bad' },
+    { text: job.status === 'failed' && job.exitCode !== undefined ? `exit ${job.exitCode}` : '', tone: 'bad' },
+    { text: toneOf(job.status) === 'stopped' ? job.status : '' },
+    { text: job.status === 'unknown' ? 'no output file' : '', tone: 'unknown' },
+    { text: job.status === 'running' && !hasOutput ? 'no output yet' : '' },
+    { text: job.status === 'running' && hasOutput && quietFor > staleMs ? `quiet ${elapsed(quietFor)}` : '', tone: 'unknown' },
+    { text: elapsed(end - job.startedAt) },
+  ]
+  return figures.filter(figure => figure.text !== '')
 }
 
+/** A row in its parts, so each is drawn in its own color and weight. */
+export type RowParts = { arrow: string; glyph: string; name: string; figures: Figure[] }
+
+/** Drawn before each figure; `rowParts` leaves room for it. */
+export const GAP = '  '
+
 /**
- * One row: `▸ ✗ name……  figures`. The name takes what the figures leave; when
+ * One row: `▸ ✗ name……  figures`, `width` cells in all once the figures are
+ * drawn with a gap before each. The name takes what the figures leave; when
  * that drops under 8 cells the leading figures go first, the elapsed time last.
  */
-export const rowText = (arrow: string, glyph: string, name: string, figures: string[], width: number) => {
-  const head = `${arrow} ${glyph} `
+export const rowParts = (arrow: string, glyph: string, name: string, figures: Figure[], width: number): RowParts => {
+  const head = cells(`${arrow} ${glyph} `)
+  const rightOf = (list: Figure[]) => list.reduce((n, figure) => n + GAP.length + cells(figure.text), 0)
   let kept = figures
-  const rightOf = (parts: string[]) => parts.join('  ')
-  while (kept.length > 1 && width - cells(head) - cells(rightOf(kept)) - 2 < 8) kept = kept.slice(1)
-  const right = rightOf(kept)
-  const nameWidth = Math.max(1, width - cells(head) - cells(right) - 2)
-  return fit(`${head}${pad(name, nameWidth)}  ${right}`, width)
+  while (kept.length > 1 && width - head - rightOf(kept) < 8) kept = kept.slice(1)
+  return { arrow, glyph, name: pad(name, Math.max(1, width - head - rightOf(kept))), figures: kept }
 }
 
 /**

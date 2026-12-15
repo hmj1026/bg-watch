@@ -69,7 +69,6 @@ const jobs = atom({ plugin: 'bg-watch', key: 'jobs' } as const, [], { shape: 'jo
 const agents = atom({ plugin: 'bg-watch', key: 'agents' } as const, [], { shape: 'agents-2' })
 const tally = atom({ plugin: 'bg-watch', key: 'tally' } as const, EMPTY_TALLY, { shape: 'tally-1' })
 const view = atom({ plugin: 'bg-watch', key: 'view' } as const, DEFAULT_VIEW, { shape: 'view-1' })
-const paneOpen = atom({ plugin: 'bg-watch', key: 'paneOpen' } as const, false)
 const tick = atom({ plugin: 'bg-watch', key: 'tick' } as const, 0)
 
 /** `failed (exit 1)`, `completed`, … */
@@ -315,7 +314,7 @@ async function poll($: EngineInterface) {
   // Elapsed times move even when nothing was written: the pane and band read
   // `tick`, so the transcript's rows are not redrawn for it.
   const busy = current.some(job => job.status === 'running')
-  if (busy || (await read($, agents)).some(row => row.id !== 'main')) await update($, tick, n => (n ?? 0) + 1)
+  if (busy || (await read($, agents)).some(row => row.id !== 'main')) await redraw($)
   await showStatus($)
 }
 
@@ -339,14 +338,41 @@ async function addJob($: EngineInterface, job: Omit<Job, 'startedAt' | 'updatedA
   await showStatus($)
 }
 
-async function openPane($: EngineInterface) {
-  await $.ui.open({ id: PANE, title: 'Background & agents', columns: PANE_COLUMNS })
-  await update($, paneOpen, () => true)
+/** Whether the surface draws the pane now; one open but waiting undrawn is not. */
+async function isPaneShown($: EngineInterface) {
+  const panes = await $.ui.panes().catch(() => [])
+  return panes.some(pane => pane.id === PANE && pane.isPlaced)
+}
+
+/** Redraws the band and the pane. */
+const redraw = ($: EngineInterface) => update($, tick, n => (n ?? 0) + 1)
+
+/** Opens the pane; answers a line saying why when the surface does not draw it. */
+async function openPane($: EngineInterface): Promise<string | undefined> {
+  const opened = await $.ui.open({
+    id: PANE,
+    title: 'Background & agents',
+    columns: PANE_COLUMNS,
+    // The dock's own fill is a mid grey in the ANSI themes: dim and colored
+    // text all but vanish on it.
+    backgroundColor: 'transparent',
+  })
+  await redraw($)
+  if (opened.isPlaced) return undefined
+  const problem = `bg-watch: pane not shown: ${opened.reason}`
+  $.ui.log(problem)
+  return problem
+}
+
+async function togglePane($: EngineInterface) {
+  if (await isPaneShown($)) return closePane($)
+  const problem = await openPane($)
+  if (problem !== undefined) $.ui.toast(problem)
 }
 
 async function closePane($: EngineInterface) {
   await $.ui.close({ id: PANE })
-  await update($, paneOpen, () => false)
+  await redraw($)
 }
 
 /** What the band and the pane draw from, read in one go. */
@@ -358,7 +384,7 @@ async function snapshot($: EngineInterface, viewingAgent?: string): Promise<Snap
     $.clock.now(),
     read($, tally),
     read($, view),
-    read($, paneOpen),
+    isPaneShown($),
     read($, tick),
   ])
   const info = new Map(roster.map(one => [one.id, one]))
@@ -382,28 +408,29 @@ const toggleIn = (list: readonly string[], id: string) =>
 
 function actionsOf($: EngineInterface): Actions {
   const report = (what: string) => (error: unknown) => $.ui.log(`bg-watch: ${what} failed: ${String(error)}`)
+  const toggle = async (id: string) => {
+    const isSection = id === 'jobs' || id === 'jobs-done' || id === 'agents' || id === 'agents-done'
+    await update($, view, v =>
+      isSection ? { ...v, collapsed: toggleIn(v.collapsed, id) } : { ...v, expanded: toggleIn(v.expanded, id) },
+    )
+  }
   const viewOf = async (target: { agentId?: string }) => {
     const ran = await $.ui.view(target)
     if ('deny' in ran && ran.deny !== undefined) $.ui.toast(`bg-watch: ${ran.deny}`)
   }
   return {
-    togglePane: () => void read($, paneOpen).then(open => (open ? closePane($) : openPane($))).catch(report('toggling the pane')),
-    toggle: id => {
-      const isSection = id === 'jobs' || id === 'jobs-done' || id === 'agents' || id === 'agents-done'
-      void update($, view, v =>
-        isSection ? { ...v, collapsed: toggleIn(v.collapsed, id) } : { ...v, expanded: toggleIn(v.expanded, id) },
-      ).catch(report('toggling a row'))
-    },
-    stop: id => void stopJob($, id).catch(report('stopping a job')),
+    togglePane: () => togglePane($).catch(report('toggling the pane')),
+    toggle: id => toggle(id).catch(report('toggling a row')),
+    stop: id => stopJob($, id).catch(report('stopping a job')),
     copy: (text, press) =>
-      void $.ui
+      $.ui
         .copy({ text, surface: press.surface })
         .then(() => $.ui.toast('bg-watch: copied the output path'))
         .catch(report('copying')),
-    viewAgent: id => void viewOf({ agentId: id }).catch(report('opening the transcript')),
-    back: () => void viewOf({}).catch(report('going back')),
-    clear: () => void clearFinished($).catch(report('clearing')),
-    close: () => void closePane($).catch(report('closing the pane')),
+    viewAgent: id => viewOf({ agentId: id }).catch(report('opening the transcript')),
+    back: () => viewOf({}).catch(report('going back')),
+    clear: () => clearFinished($).catch(report('clearing')),
+    close: () => closePane($).catch(report('closing the pane')),
   }
 }
 
@@ -415,9 +442,6 @@ export const register: Register = (on, options) => {
       name: 'bg-watch',
       description: 'Open the background jobs & subagents pane; "close" closes it, "clear" drops finished rows',
     })
-    // A reload keeps the pane up: learn whether it is.
-    const panes = await $.ui.panes().catch(() => [])
-    await update($, paneOpen, () => panes.some(pane => pane.id === PANE))
 
     let busy = false
     $.clock.every(POLL_MS, async () => {
@@ -444,14 +468,13 @@ export const register: Register = (on, options) => {
       await closePane($)
       return { text: 'bg-watch pane closed.' }
     }
-    await openPane($)
-    return { text: 'bg-watch pane opened.' }
+    return { text: (await openPane($)) ?? 'bg-watch pane opened.' }
   })
 
   // The person's close mark, or an unload: the band's [open] follows.
   on('ui.close', async ($, e, next) => {
     const done = await next(e)
-    if (e.id === PANE) await update($, paneOpen, () => false)
+    if (e.id === PANE) await redraw($)
     return done
   }).catch(($, e, next) => next(e))
 
@@ -584,7 +607,7 @@ export const register: Register = (on, options) => {
         {row}
         <Text dimColor>
           {'  ⎿ '}
-          {mark(job.status)} {jobFigures(job, now, config.staleMs).join('  ')}
+          {mark(job.status)} {jobFigures(job, now, config.staleMs).map(figure => figure.text).join('  ')}
           {job.status === 'running' && job.lastLine !== '' ? `  ${clip(job.lastLine, 80)}` : ''}
         </Text>
       </Box>

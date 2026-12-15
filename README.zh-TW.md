@@ -35,7 +35,7 @@ bg idle · jobs ✓5 ✗1 ■1 · 10 agents done · last activity 3m12s ago  [op
 拖曳 pane 邊緣調整大小後會自動重排。
 
 ```
-▾ Jobs  ▶2 ✓4 ✗1 ?1                     [clear]  [x]
+ ▾ JOBS  ▶2 ✓4 ✗1 ?1 ──────────────── [clear] [x]
 ▸ ▶ Full e2e suite          41/262  ×1  9m02s
 ▾ ▶ Rerun mutation check     no output yet  9m44s
     cmd   npm run mutation -- --site tw,hk,sg
@@ -45,7 +45,7 @@ bg idle · jobs ✓5 ✗1 ■1 · 10 agents done · last activity 3m12s ago  [op
 ▸ ? Implement #1495 tests   no output file  45m00s
   ▸ done 6  ✓4 ✗1 ■1
 
-▾ Agents  ▶2                main opus-5-5@med
+ ▾ AGENTS  ▶2 ──────────── main opus-5-5@med
 ▸ ▶ dhpk:security-reviewer  Security review…  opus-5-5@high  53 st  21m16s
 ▸ ▶ general-purpose  Diagnose workflow…  sonnet-5-5@med  159 st  45m02s
   ▸ done 10
@@ -64,7 +64,7 @@ session  jobs ✓5 ✗1 ■1 · agents 10 · last 3m12s ago
 | --- | --- | --- |
 | band | 整行 | 開啟或關閉 pane |
 | pane | 工作或 agent 列 | 展開或收合細節 |
-| pane | `Jobs`、`Agents`、`done N` | 收合或展開該組（已結束的組別預設收合） |
+| pane | `JOBS`、`AGENTS`、`done N` | 收合或展開該組（已結束的組別預設收合） |
 | 工作細節 | `[stop]` | 透過 TaskStop 停止該工作 |
 | 工作細節 | `[copy path]` | 複製輸出檔路徑 |
 | agent 細節 | `[view transcript]` | 把該 agent 的對話切到主畫面 |

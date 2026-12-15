@@ -1,7 +1,15 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { Job } from '../types'
-import { EMPTY_TALLY, focusJob, jobFigures, nameOf, rowText, stripPoll, toneOf, totalsOf, totalsParts } from './layout'
+import { EMPTY_TALLY, GAP, focusJob, jobFigures, nameOf, rowParts, stripPoll, toneOf, totalsOf, totalsParts } from './layout'
+
+/** A row as it reads once drawn. */
+const rowText = (arrow: string, glyph: string, name: string, figures: string[], width: number) => {
+  const row = rowParts(arrow, glyph, name, figures.map(text => ({ text })), width)
+  return `${row.arrow} ${row.glyph} ${row.name}${row.figures.map(figure => `${GAP}${figure.text}`).join('')}`
+}
+
+const figuresOf = (...args: Parameters<typeof jobFigures>) => jobFigures(...args).map(figure => figure.text)
 
 const job = (over: Partial<Job>): Job => ({
   id: 'b1',
@@ -63,9 +71,9 @@ test('the states read as tones', () => {
 })
 
 test('quiet shows only once output has come, and never equals the elapsed time', () => {
-  expect(jobFigures(job({}), 600_000, 60_000)).toEqual(['no output yet', '10m00s'])
-  expect(jobFigures(job({ bytes: 9, updatedAt: 300_000 }), 600_000, 60_000)).toEqual(['quiet 5m00s', '10m00s'])
-  expect(jobFigures(job({ status: 'failed', exitCode: 2, endedAt: 60_000 }), 600_000, 60_000)).toEqual([
+  expect(figuresOf(job({}), 600_000, 60_000)).toEqual(['no output yet', '10m00s'])
+  expect(figuresOf(job({ bytes: 9, updatedAt: 300_000 }), 600_000, 60_000)).toEqual(['quiet 5m00s', '10m00s'])
+  expect(figuresOf(job({ status: 'failed', exitCode: 2, endedAt: 60_000 }), 600_000, 60_000)).toEqual([
     'exit 2',
     '1m00s',
   ])

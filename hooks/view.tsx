@@ -8,6 +8,7 @@ import type { AgentInfo, EngineInterface, UiPressArgument } from 'claude-code'
 import type { AgentRow, Job, ViewState } from '../types'
 import {
   EMPTY_TALLY,
+  GAP,
   TONE_COLOR,
   TONE_GLYPH,
   focusJob,
@@ -19,28 +20,31 @@ import {
   jobFigures,
   mark,
   nameOf,
-  pad,
-  rowText,
+  rowParts,
   shortEffort,
   shortModel,
   tallyOf,
   toneOf,
   totalsParts,
 } from './layout'
-import type { Totals, Tone } from './layout'
-import { elapsed, tokens } from './parse'
+import type { Figure, Totals, Tone } from './layout'
+import { cells, elapsed, tokens } from './parse'
 
 type Kit = ReturnType<EngineInterface['ui']['resolve']>
 
+/**
+ * What a press runs. Each is returned to `onPress`, so the press lasts until it
+ * is done: the engine counts an open as the person's only while it does.
+ */
 export type Actions = {
-  togglePane: () => void
-  toggle: (id: string) => void
-  stop: (id: string) => void
-  copy: (text: string, press: UiPressArgument) => void
-  viewAgent: (id: string) => void
-  back: () => void
-  clear: () => void
-  close: () => void
+  togglePane: () => Promise<void>
+  toggle: (id: string) => Promise<void>
+  stop: (id: string) => Promise<void>
+  copy: (text: string, press: UiPressArgument) => Promise<void>
+  viewAgent: (id: string) => Promise<void>
+  back: () => Promise<void>
+  clear: () => Promise<void>
+  close: () => Promise<void>
 }
 
 export type Snapshot = {
@@ -63,6 +67,9 @@ export const SECTION = { jobs: 'jobs', jobsDone: 'jobs-done', agents: 'agents', 
 export const DEFAULT_VIEW: ViewState = { expanded: [], collapsed: [SECTION.jobsDone, SECTION.agentsDone] }
 
 const color = (tone: Tone) => TONE_COLOR[tone]
+
+/** Each section's own hue: its title chip, rule and detail gutter, and nothing a state is drawn in. */
+const HUE = { jobs: 'planMode', agents: 'merged' } as const
 
 const isRunningAgent = (row: AgentRow, roster: ReadonlyMap<string, AgentInfo>) =>
   !isFinishedAgentStatus(roster.get(row.id)?.status)
@@ -93,59 +100,141 @@ export function bandRow(kit: Kit, s: Snapshot, width: number, act: Actions) {
   const failed = s.jobs.filter(job => job.status === 'failed' && s.now - (job.endedAt ?? 0) <= s.recentFailMs).length
   const agentsRunning = subagents(s).filter(row => isRunningAgent(row, s.roster)).length
   const tail = s.paneOpen ? '  [close]' : '  [open]'
+  const brand = ' bg '
+  const brandChip = (
+    <Text bold inverse>
+      {brand}
+    </Text>
+  )
+  const tailText = (
+    <Text bold color="suggestion">
+      {tail}
+    </Text>
+  )
 
   if (running + agentsRunning === 0) {
     if (!hasHistory(s.totals) && unknown === 0) return undefined
     const parts = [...totalsParts(s.totals), ...(unknown > 0 ? [{ tone: 'unknown' as const, text: `?${unknown}` }] : [])]
-    const used = 'bg idle · jobs '.length + parts.reduce((n, p) => n + p.text.length + 1, 0) + tail.length
+    const lead = ' idle · jobs '
+    const used = brand.length + lead.length + parts.reduce((n, p) => n + p.text.length + 1, 0) + tail.length
     const last = s.totals.lastAt === undefined ? '' : ` · last activity ${elapsed(s.now - s.totals.lastAt)} ago`
     return (
-      <Button key="band" onPress={act.togglePane}>
-        <Text dimColor>bg idle · jobs </Text>
+      <Button key="band" plain onPress={act.togglePane}>
+        {brandChip}
+        <Text dimColor>{lead}</Text>
         {parts.map(p => (
           <Text color={color(p.tone)}>{p.text} </Text>
         ))}
         <Text dimColor>{fit(`· ${s.totals.agents} agents done${last}`, width - used)}</Text>
-        <Text dimColor>{tail}</Text>
+        {tailText}
       </Button>
     )
   }
 
-  const chips: { tone?: Tone; dim?: boolean; text: string }[] = [
-    { tone: running > 0 ? 'running' : undefined, dim: running === 0, text: `▶${running} jobs  ` },
-    ...(failed > 0 ? [{ tone: 'bad' as const, text: `✗${failed} failed  ` }] : []),
-    ...(unknown > 0 ? [{ tone: 'unknown' as const, text: `?${unknown}  ` }] : []),
-    { tone: agentsRunning > 0 ? 'running' : undefined, dim: agentsRunning === 0, text: `▶${agentsRunning} agents` },
+  const chips: { hue?: string; text: string }[] = [
+    { hue: running > 0 ? HUE.jobs : undefined, text: ` ▶${running} jobs` },
+    ...(failed > 0 ? [{ hue: color('bad'), text: `  ✗${failed} failed` }] : []),
+    ...(unknown > 0 ? [{ hue: color('unknown'), text: `  ?${unknown}` }] : []),
+    { hue: agentsRunning > 0 ? HUE.agents : undefined, text: `  ▶${agentsRunning} agents` },
   ]
-  const used = 3 + chips.reduce((n, c) => n + c.text.length, 0) + tail.length
+  const used = brand.length + chips.reduce((n, c) => n + c.text.length, 0) + tail.length
   const job = focusJob(s.jobs)
-  let focus = ''
+  let focusName = ''
+  let focusMeta = ''
   if (job) {
     const meta = [job.progress, job.failures > 0 ? `×${job.failures}` : '', elapsed(s.now - job.startedAt)]
       .filter(Boolean)
       .join(' ')
     const room = width - used
-    focus = fit(` │ ▶ ${fit(nameOf(job), Math.max(4, room - meta.length - 8))} · ${meta}`, room)
+    focusName = fit(`  │ ▶ ${fit(nameOf(job), Math.max(4, room - meta.length - 9))}`, room)
+    focusMeta = fit(` · ${meta}`, room - cells(focusName))
   }
   return (
-    <Button key="band" onPress={act.togglePane}>
-      <Text bold color="claude">bg </Text>
+    <Button key="band" plain onPress={act.togglePane}>
+      {brandChip}
       {chips.map(c => (
-        <Text color={c.tone && color(c.tone)} dimColor={c.dim}>
+        <Text bold={c.hue !== undefined} color={c.hue} dimColor={c.hue === undefined}>
           {c.text}
         </Text>
       ))}
-      <Text color={color('running')}>{focus}</Text>
-      <Text dimColor>{tail}</Text>
+      <Text>{focusName}</Text>
+      <Text dimColor>{focusMeta}</Text>
+      {tailText}
     </Button>
   )
 }
 
 // ---------------------------------------------------------------- pane
 
+/** ` ────`: fills a section's header to its width, marking where it starts. */
+const rule = (width: number) => (width < 2 ? '' : ` ${'─'.repeat(width - 1)}`)
+
+/**
+ * ` ▾ JOBS  ▶2 ✗1 ─────── tail`, `width` cells in all: a press folds the
+ * section. A count with no tone is drawn dim.
+ */
+function sectionHeader(
+  kit: Kit,
+  section: { id: string; open: boolean; name: string; hue: string; counts: { tone?: Tone; text: string }[]; tail?: string },
+  width: number,
+  act: Actions,
+) {
+  const { Button, Text } = kit
+  const { id, open, name, hue, counts, tail = '' } = section
+  const title = ` ${open ? '▾' : '▸'} ${name} `
+  const room = width - title.length - counts.reduce((n, c) => n + c.text.length + 1, 0)
+  return (
+    <Button key={`sec-${id}`} plain onPress={() => act.toggle(id)}>
+      <Text bold color="inverseText" backgroundColor={hue}>{title}</Text>
+      {counts.map(c => (
+        <Text bold={c.tone !== undefined} color={c.tone && color(c.tone)} dimColor={c.tone === undefined}>
+          {' '}
+          {c.text}
+        </Text>
+      ))}
+      <Text color={hue}>{rule(room - tail.length)}</Text>
+      <Text dimColor>{fit(tail, room)}</Text>
+    </Button>
+  )
+}
+
+/** A row's parts, each in its own color: the state on its glyph, the name plain, the rest dim. */
+function rowLine(kit: Kit, row: { open: boolean; tone: Tone; glyph: string; name: string; figures: Figure[] }, width: number) {
+  const { Text } = kit
+  const parts = rowParts(row.open ? '▾' : '▸', row.glyph, row.name, row.figures, width)
+  return (
+    <Text>
+      <Text dimColor>{parts.arrow} </Text>
+      <Text bold color={color(row.tone)}>{parts.glyph} </Text>
+      <Text bold={row.tone === 'running'}>{parts.name}</Text>
+      {parts.figures.map(figure => (
+        <Text color={figure.tone && color(figure.tone)} dimColor={figure.tone === undefined}>
+          {GAP}
+          {figure.text}
+        </Text>
+      ))}
+    </Text>
+  )
+}
+
+const GUTTER = '  │ '
+const LABEL_WIDTH = 6
+
+/** `  │ cmd   npm test`: a detail under an open row, its gutter in the section's hue. */
+function detailLine(kit: Kit, hue: string, label: string, value: string, width: number) {
+  const { Text } = kit
+  return (
+    <Text>
+      <Text color={hue}>{GUTTER}</Text>
+      <Text dimColor>{label.padEnd(LABEL_WIDTH)}</Text>
+      <Text>{fit(value, width - GUTTER.length - LABEL_WIDTH)}</Text>
+    </Text>
+  )
+}
+
 function jobDetail(kit: Kit, job: Job, s: Snapshot, width: number, act: Actions) {
   const { Box, Button, Text } = kit
-  const line = (label: string, value: string) => <Text dimColor>{fit(`    ${label.padEnd(6)}${value}`, width)}</Text>
+  const line = (label: string, value: string) => detailLine(kit, HUE.jobs, label, value, width)
   const exit = job.exitCode === undefined ? '' : `   exit ${job.exitCode}`
   return (
     <Box flexDirection="column">
@@ -154,11 +243,17 @@ function jobDetail(kit: Kit, job: Job, s: Snapshot, width: number, act: Actions)
       {job.lastLine !== '' && line('last', job.lastLine)}
       {line('start', `${elapsed(s.now - job.startedAt)} ago${exit}`)}
       <Box flexDirection="row">
-        <Text>{'    '}</Text>
-        {isLive(job) && <Button key={`stop-${job.id}`} plain label="[stop]" onPress={() => act.stop(job.id)} />}
+        <Text color={HUE.jobs}>{GUTTER}</Text>
+        {isLive(job) && (
+          <Button key={`stop-${job.id}`} plain onPress={() => act.stop(job.id)}>
+            <Text bold color={color('bad')}>[stop]</Text>
+          </Button>
+        )}
         {isLive(job) && <Text>{'  '}</Text>}
         {job.path !== '' && (
-          <Button key={`copy-${job.id}`} plain label="[copy path]" onPress={press => act.copy(job.path, press)} />
+          <Button key={`copy-${job.id}`} plain onPress={press => act.copy(job.path, press)}>
+            <Text color="suggestion">[copy path]</Text>
+          </Button>
         )}
       </Box>
     </Box>
@@ -166,16 +261,19 @@ function jobDetail(kit: Kit, job: Job, s: Snapshot, width: number, act: Actions)
 }
 
 function jobRow(kit: Kit, job: Job, s: Snapshot, width: number, act: Actions) {
-  const { Box, Button, Text } = kit
+  const { Box, Button } = kit
   const open = s.view.expanded.includes(job.id)
-  const tone = toneOf(job.status)
-  const text = rowText(open ? '▾' : '▸', mark(job.status), nameOf(job), jobFigures(job, s.now, s.staleMs), width)
+  const row = {
+    open,
+    tone: toneOf(job.status),
+    glyph: mark(job.status),
+    name: nameOf(job),
+    figures: jobFigures(job, s.now, s.staleMs),
+  }
   return (
     <Box flexDirection="column">
-      <Button key={job.id} onPress={() => act.toggle(job.id)}>
-        <Text color={color(tone)} dimColor={tone === 'stopped'}>
-          {text}
-        </Text>
+      <Button key={job.id} plain onPress={() => act.toggle(job.id)}>
+        {rowLine(kit, row, width)}
       </Button>
       {open && jobDetail(kit, job, s, width, act)}
     </Box>
@@ -188,20 +286,18 @@ function agentRow(kit: Kit, row: AgentRow, s: Snapshot, width: number, act: Acti
   const open = s.view.expanded.includes(key)
   const running = isRunningAgent(row, s.roster)
   const figures = [
-    `${shortModel(row.model)}@${shortEffort(row.effort)}`,
-    `${row.steps} st`,
-    elapsed((running ? s.now : row.lastAt) - row.firstAt),
+    { text: `${shortModel(row.model)}@${shortEffort(row.effort)}` },
+    { text: `${row.steps} st` },
+    { text: elapsed((running ? s.now : row.lastAt) - row.firstAt) },
   ]
-  const text = rowText(open ? '▾' : '▸', running ? '▶' : '·', agentName(row, s.roster), figures, width)
-  const line = (label: string, value: string) => <Text dimColor>{fit(`    ${label.padEnd(6)}${value}`, width)}</Text>
+  const tone: Tone = running ? 'running' : 'stopped'
+  const line = (label: string, value: string) => detailLine(kit, HUE.agents, label, value, width)
   const cost = s.roster.get(row.id)?.cost?.usd ?? row.costUsd
   const out = outOf(row, s.roster)
   return (
     <Box flexDirection="column">
-      <Button key={key} onPress={() => act.toggle(key)}>
-        <Text color={running ? color('running') : undefined} dimColor={!running}>
-          {text}
-        </Text>
+      <Button key={key} plain onPress={() => act.toggle(key)}>
+        {rowLine(kit, { open, tone, glyph: running ? '▶' : '·', name: agentName(row, s.roster), figures }, width)}
       </Button>
       {open && (
         <Box flexDirection="column">
@@ -211,8 +307,10 @@ function agentRow(kit: Kit, row: AgentRow, s: Snapshot, width: number, act: Acti
             line('usage', [out > 0 ? `${tokens(out)} out` : '', cost === undefined ? '' : `$${cost.toFixed(2)}`].filter(Boolean).join('   '))}
           {line('state', running ? `running ${elapsed(s.now - row.firstAt)}` : `finished ${elapsed(s.now - row.lastAt)} ago`)}
           <Box flexDirection="row">
-            <Text>{'    '}</Text>
-            <Button key={`view-${row.id}`} plain label="[view transcript]" onPress={() => act.viewAgent(row.id)} />
+            <Text color={HUE.agents}>{GUTTER}</Text>
+            <Button key={`view-${row.id}`} plain onPress={() => act.viewAgent(row.id)}>
+              <Text color="suggestion">[view transcript]</Text>
+            </Button>
           </Box>
         </Box>
       )}
@@ -224,10 +322,10 @@ function agentRow(kit: Kit, row: AgentRow, s: Snapshot, width: number, act: Acti
 function doneHeader(kit: Kit, id: string, open: boolean, count: number, parts: { tone: Tone; text: string }[], act: Actions) {
   const { Button, Text } = kit
   return (
-    <Button key={`sec-${id}`} onPress={() => act.toggle(id)}>
+    <Button key={`sec-${id}`} plain onPress={() => act.toggle(id)}>
       <Text dimColor>{`  ${open ? '▾' : '▸'} done ${count}  `}</Text>
       {parts.map(p => (
-        <Text color={color(p.tone)} dimColor={p.tone === 'stopped'}>
+        <Text color={color(p.tone)}>
           {p.text}{' '}
         </Text>
       ))}
@@ -243,19 +341,17 @@ function jobsSection(kit: Kit, s: Snapshot, width: number, act: Actions) {
   const counts = (['running', 'ok', 'bad', 'stopped', 'unknown'] as const)
     .map(tone => ({ tone, n: s.jobs.filter(job => toneOf(job.status) === tone).length }))
     .filter(c => c.n > 0)
-    .map(c => `${TONE_GLYPH[c.tone]}${c.n}`)
-    .join(' ')
-  const buttons = '  [clear]  [x] '
+    .map(c => ({ tone: c.tone, text: `${TONE_GLYPH[c.tone]}${c.n}` }))
+  const buttons = ' [clear] [x]'
   const doneOpen = !s.view.collapsed.includes(SECTION.jobsDone)
+  const header = { id: SECTION.jobs, open, name: 'JOBS', hue: HUE.jobs, counts }
   return (
     <Box flexDirection="column">
       <Box flexDirection="row">
-        <Button key="sec-jobs" onPress={() => act.toggle(SECTION.jobs)}>
-          <Text bold>{pad(`${open ? '▾' : '▸'} Jobs  ${counts}`, width - buttons.length)}</Text>
-        </Button>
-        <Text>{'  '}</Text>
+        {sectionHeader(kit, header, width - buttons.length, act)}
+        <Text> </Text>
         <Button key="clear" plain dimColor label="[clear]" onPress={act.clear} />
-        <Text>{'  '}</Text>
+        <Text> </Text>
         <Button key="close" plain dimColor role="dismiss" label="[x]" onPress={act.close} />
       </Box>
       {open && live.length === 0 && <Text dimColor>  none running</Text>}
@@ -275,14 +371,13 @@ function agentsSection(kit: Kit, s: Snapshot, width: number, act: Actions) {
   const live = rows.filter(row => isRunningAgent(row, s.roster)).reverse()
   const done = rows.filter(row => !isRunningAgent(row, s.roster)).reverse()
   const main = s.agents.find(row => row.id === 'main')
-  const mainText = main ? `main ${shortModel(main.model)}@${shortEffort(main.effort)}` : ''
+  const mainText = main ? ` main ${shortModel(main.model)}@${shortEffort(main.effort)}` : ''
   const doneOpen = !s.view.collapsed.includes(SECTION.agentsDone)
+  const counts = [{ tone: live.length > 0 ? ('running' as const) : undefined, text: `▶${live.length}` }]
+  const header = { id: SECTION.agents, open, name: 'AGENTS', hue: HUE.agents, counts, tail: mainText }
   return (
     <Box flexDirection="column">
-      <Button key="sec-agents" onPress={() => act.toggle(SECTION.agents)}>
-        <Text bold>{pad(`${open ? '▾' : '▸'} Agents  ▶${live.length}`, width - mainText.length)}</Text>
-        <Text dimColor>{fit(mainText, width)}</Text>
-      </Button>
+      {sectionHeader(kit, header, width, act)}
       {open && live.length === 0 && <Text dimColor>  none running</Text>}
       {open && live.map(row => agentRow(kit, row, s, width, act))}
       {open && done.length > 0 && doneHeader(kit, SECTION.agentsDone, doneOpen, done.length, [], act)}
@@ -299,7 +394,7 @@ function idleHeader(kit: Kit, s: Snapshot, width: number) {
   const used = 'session  jobs '.length + parts.reduce((n, p) => n + p.text.length + 1, 0)
   return (
     <Box flexDirection="column">
-      <Text bold dimColor>{fit('Idle · nothing running', width)}</Text>
+      <Text bold>{fit('Idle · nothing running', width)}</Text>
       <Box flexDirection="row">
         <Text dimColor>session  jobs </Text>
         {parts.map(p => (
@@ -319,7 +414,7 @@ export function paneBody(kit: Kit, s: Snapshot, width: number, act: Actions) {
   return (
     <Box flexDirection="column">
       {s.viewingAgent !== undefined && (
-        <Button key="back" onPress={act.back}>
+        <Button key="back" plain onPress={act.back}>
           <Text color={color('running')}>
             {fit(`← back to main   viewing ${viewing ? agentName(viewing, s.roster) : s.viewingAgent}`, width)}
           </Text>

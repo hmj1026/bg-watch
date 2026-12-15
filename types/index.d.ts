@@ -79,9 +79,7 @@ declare module 'claude-code' {
       tally: Shaped<Tally>
       /** Expanded rows and collapsed sections. */
       view: Shaped<ViewState>
-      /** Whether the pane is open, for the band's [open]/[close]. */
-      paneOpen: boolean
-      /** Bumped each poll while a job runs, so the pane's elapsed times move. */
+      /** Bumped each poll while a job runs and as the pane opens or closes, to redraw the band and the pane. */
       tick: number
     }
   }
