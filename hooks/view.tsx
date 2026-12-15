@@ -30,7 +30,14 @@ import {
 import type { Figure, Totals, Tone } from './layout'
 import { cells, elapsed, tokens } from './parse'
 
-type Kit = ReturnType<EngineInterface['ui']['resolve']>
+type EngineKit = ReturnType<EngineInterface['ui']['resolve']>
+type ButtonProps = Parameters<EngineKit['Button']>[0]
+
+/**
+ * The surface's elements, with a Button that must be `plain`: any other is
+ * drawn as `[ … ]`, four cells a full-width row has no room for, and wraps.
+ */
+type Kit = Omit<EngineKit, 'Button'> & { Button: (props: ButtonProps & { plain: true }) => ReturnType<EngineKit['Button']> }
 
 /**
  * What a press runs. Each is returned to `onPress`, so the press lasts until it
@@ -171,7 +178,7 @@ const rule = (width: number) => (width < 2 ? '' : ` ${'─'.repeat(width - 1)}`)
 
 /**
  * ` ▾ JOBS  ▶2 ✗1 ─────── tail`, `width` cells in all: a press folds the
- * section. A count with no tone is drawn dim.
+ * section. A count with no tone is drawn dim; one with no room is left out.
  */
 function sectionHeader(
   kit: Kit,
@@ -182,11 +189,16 @@ function sectionHeader(
   const { Button, Text } = kit
   const { id, open, name, hue, counts, tail = '' } = section
   const title = ` ${open ? '▾' : '▸'} ${name} `
-  const room = width - title.length - counts.reduce((n, c) => n + c.text.length + 1, 0)
+  let room = width - title.length
+  const shown = counts.filter(c => {
+    const isFitting = c.text.length + 1 <= room
+    if (isFitting) room -= c.text.length + 1
+    return isFitting
+  })
   return (
     <Button key={`sec-${id}`} plain onPress={() => act.toggle(id)}>
       <Text bold color="inverseText" backgroundColor={hue}>{title}</Text>
-      {counts.map(c => (
+      {shown.map(c => (
         <Text bold={c.tone !== undefined} color={c.tone && color(c.tone)} dimColor={c.tone === undefined}>
           {' '}
           {c.text}

@@ -2,6 +2,8 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { AgentInfo, On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 
+import { cells } from './parse'
+
 const PATH = '/tmp/tasks/b1.output'
 
 const PANE = {
@@ -437,18 +439,66 @@ test('a pane the surface does not place keeps the band at [open], and the next p
   await ui.unmount()
 })
 
-// A Button that is not `plain` is drawn as `[ … ]`, four cells a full-width
-// row has no room for: it wraps.
-test('every button of the band and the pane is plain', async ($, on) => {
-  world(on)
-  await start($)
-  for (const target of [BAND, PANE]) {
-    const ui = await $.ui.mount(target)
-    const buttons = await ui.findAll({ type: 'Button' })
-    expect(buttons.length).toBeGreaterThan(0)
-    expect(buttons.every(one => one.props.plain === true)).toBe(true)
-    await ui.unmount()
+type Drawn = { type?: string; props?: Record<string, unknown>; children?: unknown[] }
+
+/** The lines a drawing takes before any wraps: a column stacks its children, the rest run on. */
+const linesOf = (node: unknown): string[] => {
+  if (typeof node === 'string' || typeof node === 'number') return [String(node)]
+  if (typeof node !== 'object' || node === null) return []
+  const { type, props = {}, children = [] } = node as Drawn
+  const parts = children.map(linesOf).filter(lines => lines.length > 0)
+  if (type === 'Box' && props.flexDirection === 'column') return parts.flat()
+  const text = parts.flat().join('') || String(props.label ?? '')
+  // The terminal draws a Button that is not `plain` as `[ … ]`.
+  return [type === 'Button' && props.plain !== true ? `[ ${text} ]` : text]
+}
+
+test('no line of the band or the pane is wider than its place, so none wraps', async ($, on) => {
+  const roster = [
+    { id: 'a1', type: 'dhpk:security-reviewer', description: '檢查整個專案的安全性問題', status: 'running', kind: 'local_agent', usage: [] } as unknown as AgentInfo,
+  ]
+  const { clock, file, bash } = world(on, roster)
+  on('turn.step', async function* (_, e) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  for (const agentId of [undefined, 'a1']) {
+    for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-sonnet-5-5', effort: 'medium', messageCount: 1, agentId })) {
+      // drain
+    }
   }
+  const run = async (id: string, withPath: boolean) => {
+    bash.id = id
+    bash.withPath = withPath
+    await $.tool.call({ tool: 'Bash', command: `npm run ${id} -- --reporter=tap --all`, description: `全套測試 ${id} across every site`, run_in_background: true })
+  }
+  await run('lost', false)
+  await clock.advance(63_000) // its output file never turned up: unknown
+  for (const [id, status] of [['ok', 'completed'], ['bad', 'failed'], ['cut', 'killed']] as const) {
+    await run(id, true)
+    await $.prompt.submit(notify(status, 'failed with exit code 2', id))
+  }
+  await run('live', true)
+  file.text = 'not ok 1 a\nrunning 41/262 中文輸出\n'
+  await clock.advance(3000)
+
+  const opener = await $.ui.mount(PANE)
+  for (const key of ['lost', 'live', 'agent-a1', 'sec-jobs-done', 'bad']) await opener.press({ key })
+  await opener.unmount()
+
+  const tooWide: string[] = []
+  const measure = async (target: typeof PANE | typeof BAND, widths: number[]) => {
+    for (const bodyColumns of widths) {
+      const ui = await $.ui.mount({ ...target, props: { ...target.props, bodyColumns } } as typeof PANE)
+      for (const line of linesOf(await ui.drawn())) {
+        if (cells(line) > bodyColumns) tooWide.push(`${target.component} at ${bodyColumns}: ${cells(line)} cells: ${line}`)
+      }
+      await ui.unmount()
+    }
+  }
+  await measure(PANE, [24, 32, 40, 56, 100])
+  await measure(BAND, [60, 80, 137])
+  expect(tooWide).toEqual([])
 })
 
 test('a pressed row unfolds its details and copies its path', async ($, on) => {
