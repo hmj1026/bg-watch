@@ -37,6 +37,9 @@ function world(on: On, agents: AgentInfo[] = []) {
   const notes: string[] = []
   const copies: string[] = []
   const views: string[] = []
+  const toasts: string[] = []
+  /** Set, the engine refuses what it may: a copy, a view, a TaskStop. */
+  const engine = { isRefusing: false }
   /** What a background Bash call answers: its id, and whether the model text names its file. */
   const bash = { id: 'b1', withPath: true }
   /** The surface's panes: whether it seats one, and what an open waits for. */
@@ -58,12 +61,17 @@ function world(on: On, agents: AgentInfo[] = []) {
       ? [{ id: 'bg-watch', title: 'Background & agents', isShown: pane.isPlaced, isFocused: false, isPlaced: pane.isPlaced }]
       : [],
   }))
-  on('ui.toast', () => ({ value: undefined }))
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
   on('ui.copy', (_, e) => {
+    if (engine.isRefusing) return { value: { isCopied: false, reason: 'no-clipboard' } }
     copies.push(e.text)
     return { value: { isCopied: true } } as never
   })
   on('ui.view', (_, e) => {
+    if (engine.isRefusing) return { value: { deny: 'no such agent' } } as never
     views.push(e.agentId ?? 'main')
     return { value: {} }
   })
@@ -79,6 +87,7 @@ function world(on: On, agents: AgentInfo[] = []) {
   on('prompt.submit', (_, e) => ({ text: e.text }))
   on('tool.call', (_, e) => {
     if (e.tool === 'TaskStop') {
+      if (engine.isRefusing) return { deny: 'not allowed' }
       stops.push(String(e.task_id))
       return { result: { message: 'stopped', task_id: String(e.task_id), task_type: 'local_bash' } }
     }
@@ -107,7 +116,7 @@ function world(on: On, agents: AgentInfo[] = []) {
     value: file.held ? { exitCode: 0, stdout: '4242\n', ...PROCESS } : { exitCode: 1, stdout: '', ...PROCESS },
   }))
   on('agent.list', () => ({ value: agents }))
-  return { clock, file, status, stops, notes, copies, views, bash, pane }
+  return { clock, file, status, stops, notes, copies, views, toasts, bash, pane, engine }
 }
 
 const notify = (status: string, summary = '', id = 'b1') => ({
@@ -436,6 +445,35 @@ test('a pane the surface does not place keeps the band at [open], and the next p
   await ui.press({ key: 'band' })
   expect(pane.isOpen).toBe(true)
   expect((await ui.find({ type: 'Text', text: /close/ }))?.text).toContain('[close]')
+  await ui.unmount()
+})
+
+// The engine may refuse what a press asked for: what the person reads next must
+// be its answer, not what the press hoped for.
+test('a refused copy, stop or view is told as refused', async ($, on) => {
+  const roster = [
+    { id: 'a1', type: 'Explore', description: 'find callers', status: 'running', kind: 'local_agent', usage: [] } as unknown as AgentInfo,
+  ]
+  const { toasts, engine } = world(on, roster)
+  on('turn.step', async function* (_, e) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  await start($)
+  for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-haiku-5-5', effort: 'low', messageCount: 1, agentId: 'a1' })) {
+    // drain
+  }
+  engine.isRefusing = true
+
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'b1' })
+  await ui.press({ key: 'copy-b1' })
+  expect(toasts.at(-1)).toMatch(/not copied.*no-clipboard/)
+  await ui.press({ key: 'stop-b1' })
+  expect(toasts.at(-1)).toMatch(/could not stop b1.*not allowed/)
+  expect(await ui.find({ key: 'stop-b1' })).toBeDefined() // still running
+  await ui.press({ key: 'agent-a1' })
+  await ui.press({ key: 'view-a1' })
+  expect(toasts.at(-1)).toContain('no such agent')
   await ui.unmount()
 })
 

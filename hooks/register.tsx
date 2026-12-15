@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { AgentInfo, EngineInterface, PluginOptions, Register } from 'claude-code'
+import type { AgentInfo, EngineInterface, PluginOptions, Register, UiPressArgument } from 'claude-code'
 
 import type { AgentRow, Job, Tally } from '../types'
 import { EMPTY_TALLY, focusJob, isDone, isFinishedAgentStatus, isLive, jobFigures, mark, nameOf, tallyOf, totalsOf } from './layout'
@@ -414,6 +414,10 @@ function actionsOf($: EngineInterface): Actions {
       isSection ? { ...v, collapsed: toggleIn(v.collapsed, id) } : { ...v, expanded: toggleIn(v.expanded, id) },
     )
   }
+  const copy = async (text: string, press: UiPressArgument) => {
+    const copied = await $.ui.copy({ text, surface: press.surface })
+    $.ui.toast(copied.isCopied ? 'bg-watch: copied the output path' : `bg-watch: not copied: ${copied.reason}`)
+  }
   const viewOf = async (target: { agentId?: string }) => {
     const ran = await $.ui.view(target)
     if ('deny' in ran && ran.deny !== undefined) $.ui.toast(`bg-watch: ${ran.deny}`)
@@ -422,11 +426,7 @@ function actionsOf($: EngineInterface): Actions {
     togglePane: () => togglePane($).catch(report('toggling the pane')),
     toggle: id => toggle(id).catch(report('toggling a row')),
     stop: id => stopJob($, id).catch(report('stopping a job')),
-    copy: (text, press) =>
-      $.ui
-        .copy({ text, surface: press.surface })
-        .then(() => $.ui.toast('bg-watch: copied the output path'))
-        .catch(report('copying')),
+    copy: (text, press) => copy(text, press).catch(report('copying')),
     viewAgent: id => viewOf({ agentId: id }).catch(report('opening the transcript')),
     back: () => viewOf({}).catch(report('going back')),
     clear: () => clearFinished($).catch(report('clearing')),
